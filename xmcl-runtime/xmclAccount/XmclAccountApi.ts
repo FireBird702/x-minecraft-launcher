@@ -3,15 +3,21 @@ import type {
   XmclAccountIdentity,
   XmclAccountSnapshot,
   XmclBackupStoragePolicy,
+  XmclDedicatedStarterPackOrderOptions,
   XmclMergePreview,
   XmclOAuthProvider,
   XmclSessionSummary,
   XmclTogetherAllowance,
   XmclTogetherAllowances,
+  XmclTogetherAllowanceSource,
   XmclTogetherBalance,
+  XmclTogetherCheckoutMode,
+  XmclTogetherHomeCheckoutOptions,
   XmclTogetherOffer,
   XmclTogetherOrder,
+  XmclTogetherOrderFulfillment,
   XmclTogetherOverview,
+  XmclTogetherPassOption,
   XmclTogetherSubscription,
   XmclTogetherTrial,
 } from '@xmcl/runtime-api'
@@ -442,6 +448,63 @@ export class XmclAccountApi {
     )
   }
 
+  async createTogetherHomeCheckout(
+    credential: XmclSessionCredential,
+    options: XmclTogetherHomeCheckoutOptions,
+  ): Promise<XmclTogetherOrder> {
+    if (options.mode !== 'subscription' && options.mode !== 'pass') {
+      throw new RangeError('Together Home checkout mode must be subscription or pass')
+    }
+    return parseTogetherOrder(
+      await this.request<unknown>(
+        '/v1/billing/waffo/together-home/checkout',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: options.mode,
+            ...(options.months !== undefined ? { months: options.months } : {}),
+            ...(options.language ? { language: options.language } : {}),
+            ...(options.successUrl ? { successUrl: options.successUrl } : {}),
+          }),
+        },
+        credential,
+        crypto.randomUUID(),
+        this.togetherBaseUrl,
+      ),
+    )
+  }
+
+  async createDedicatedStarterPackOrder(
+    credential: XmclSessionCredential,
+    options: XmclDedicatedStarterPackOrderOptions,
+  ): Promise<XmclTogetherOrder> {
+    if (!options.offerId) {
+      throw new RangeError('Dedicated starter pack offerId is required')
+    }
+    return parseTogetherOrder(
+      await this.request<unknown>(
+        '/v1/billing/waffo/dedicated/starter-pack',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            offerId: options.offerId,
+            offerVersion: String(options.offerVersion),
+            ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+            ...(options.subdomain?.trim() ? { subdomain: options.subdomain.trim() } : {}),
+            ...(options.runtimeTopUpMinor !== undefined
+              ? { runtimeTopUpMinor: options.runtimeTopUpMinor }
+              : {}),
+            ...(options.language ? { language: options.language } : {}),
+            ...(options.successUrl ? { successUrl: options.successUrl } : {}),
+          }),
+        },
+        credential,
+        crypto.randomUUID(),
+        this.togetherBaseUrl,
+      ),
+    )
+  }
+
   async getTogetherOrder(
     credential: XmclSessionCredential,
     orderId: string,
@@ -474,6 +537,18 @@ export class XmclAccountApi {
     return parseTogetherSubscription(
       await this.request<unknown>(
         '/v1/xmcl-plus/cancel',
+        { method: 'POST' },
+        credential,
+        crypto.randomUUID(),
+        this.togetherBaseUrl,
+      ),
+    )
+  }
+
+  async reactivateTogether(credential: XmclSessionCredential): Promise<XmclTogetherSubscription> {
+    return parseTogetherSubscription(
+      await this.request<unknown>(
+        '/v1/xmcl-plus/reactivate',
         { method: 'POST' },
         credential,
         crypto.randomUUID(),
@@ -613,15 +688,60 @@ function parseTogetherMoney(value: unknown) {
   return { currency: value.currency, amountMinor: value.amountMinor }
 }
 
+function parseTogetherPassOptions(value: unknown): XmclTogetherPassOption[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new TypeError('Invalid Together passOptions response')
+  return value.map((item) => {
+    if (
+      !isRecord(item) ||
+      (item.months !== 1 && item.months !== 3 && item.months !== 12) ||
+      !Number.isSafeInteger(item.amountMinor)
+    ) {
+      throw new TypeError('Invalid Together passOption response')
+    }
+    return {
+      months: item.months,
+      amountMinor: item.amountMinor,
+    }
+  })
+}
+
+function parseTogetherCheckoutMode(value: unknown): XmclTogetherCheckoutMode {
+  if (
+    !isRecord(value) ||
+    typeof value.enabled !== 'boolean' ||
+    !Array.isArray(value.paymentMethods) ||
+    !value.paymentMethods.every((m) => typeof m === 'string')
+  ) {
+    throw new TypeError('Invalid Together checkoutMode response')
+  }
+  return {
+    enabled: value.enabled,
+    paymentMethods: [...value.paymentMethods],
+  }
+}
+
 function parseTogetherOffer(value: unknown): XmclTogetherOffer {
   if (
     !isRecord(value) ||
     value.offerId !== 'xmcl-plus' ||
     typeof value.displayName !== 'string' ||
     !Number.isSafeInteger(value.aiUnitsPerPeriod) ||
-    !Number.isSafeInteger(value.turnEgressBytesPerPeriod)
+    !Number.isSafeInteger(value.turnEgressBytesPerPeriod) ||
+    (value.aiEscalationsPerPeriod !== undefined && !Number.isSafeInteger(value.aiEscalationsPerPeriod))
   ) {
     throw new TypeError('Invalid Together offer response')
+  }
+  const passOptions = parseTogetherPassOptions(value.passOptions)
+  let checkoutModes: XmclTogetherOffer['checkoutModes']
+  if (value.checkoutModes !== undefined) {
+    if (!isRecord(value.checkoutModes)) {
+      throw new TypeError('Invalid Together checkoutModes response')
+    }
+    checkoutModes = {
+      subscription: parseTogetherCheckoutMode(value.checkoutModes.subscription),
+      directPass: parseTogetherCheckoutMode(value.checkoutModes.directPass),
+    }
   }
   return {
     offerId: 'xmcl-plus',
@@ -629,6 +749,11 @@ function parseTogetherOffer(value: unknown): XmclTogetherOffer {
     monthlyPrice: parseTogetherMoney(value.monthlyPrice),
     aiUnitsPerPeriod: value.aiUnitsPerPeriod,
     turnEgressBytesPerPeriod: value.turnEgressBytesPerPeriod,
+    ...(value.aiEscalationsPerPeriod !== undefined
+      ? { aiEscalationsPerPeriod: value.aiEscalationsPerPeriod as number }
+      : {}),
+    ...(passOptions !== undefined ? { passOptions } : {}),
+    ...(checkoutModes !== undefined ? { checkoutModes } : {}),
   }
 }
 
@@ -662,7 +787,13 @@ function parseTogetherSubscription(value: unknown): XmclTogetherSubscription {
     typeof value.currentPeriodEndsAt !== 'string' ||
     typeof value.createdAt !== 'string' ||
     typeof value.updatedAt !== 'string' ||
-    (value.cancelAtPeriodEnd !== undefined && value.cancelAtPeriodEnd !== true)
+    (value.cancelAtPeriodEnd !== undefined && value.cancelAtPeriodEnd !== true) ||
+    (value.billingSource !== undefined &&
+      value.billingSource !== 'wallet' &&
+      value.billingSource !== 'waffo_subscription') ||
+    (value.providerOrderId !== undefined && typeof value.providerOrderId !== 'string') ||
+    (value.paymentMethod !== undefined && typeof value.paymentMethod !== 'string') ||
+    (value.paymentLast4 !== undefined && typeof value.paymentLast4 !== 'string')
   ) {
     throw new TypeError('Invalid Together subscription response')
   }
@@ -675,6 +806,10 @@ function parseTogetherSubscription(value: unknown): XmclTogetherSubscription {
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     cancelAtPeriodEnd: value.cancelAtPeriodEnd,
+    ...(value.billingSource !== undefined ? { billingSource: value.billingSource } : {}),
+    ...(value.providerOrderId !== undefined ? { providerOrderId: value.providerOrderId } : {}),
+    ...(value.paymentMethod !== undefined ? { paymentMethod: value.paymentMethod } : {}),
+    ...(value.paymentLast4 !== undefined ? { paymentLast4: value.paymentLast4 } : {}),
   }
 }
 
@@ -703,28 +838,52 @@ function parseTogetherAllowances(value: unknown): XmclTogetherAllowances {
   const sources = value.sources.map((source) => {
     if (
       !isRecord(source) ||
-      !['plus', 'shared_hosting'].includes(source.source as string) ||
+      typeof source.source !== 'string' ||
+      source.source.length === 0 ||
       typeof source.referenceId !== 'string' ||
       !Number.isSafeInteger(source.aiUnits) ||
       !Number.isSafeInteger(source.turnEgressBytes) ||
+      (source.aiEscalations !== undefined && !Number.isSafeInteger(source.aiEscalations)) ||
       typeof source.periodStartedAt !== 'string' ||
       typeof source.periodEndsAt !== 'string'
     ) {
       throw new TypeError('Invalid Together allowance source response')
     }
     return {
-      source: source.source as 'plus' | 'shared_hosting',
+      source: source.source as XmclTogetherAllowanceSource['source'],
       referenceId: source.referenceId,
       aiUnits: source.aiUnits as number,
       turnEgressBytes: source.turnEgressBytes as number,
+      ...(source.aiEscalations !== undefined ? { aiEscalations: source.aiEscalations as number } : {}),
       periodStartedAt: source.periodStartedAt,
       periodEndsAt: source.periodEndsAt,
     }
   })
+  let aiEscalations: XmclTogetherAllowances['aiEscalations']
+  if (value.aiEscalations !== undefined) {
+    const parsed = parseTogetherAllowance(value.aiEscalations)
+    const rawEsc = value.aiEscalations as Record<string, unknown>
+    if (rawEsc.perServicePerPeriod !== undefined && !Number.isSafeInteger(rawEsc.perServicePerPeriod)) {
+      throw new TypeError('Invalid Together aiEscalations.perServicePerPeriod response')
+    }
+    if (rawEsc.perPlusPerPeriod !== undefined && !Number.isSafeInteger(rawEsc.perPlusPerPeriod)) {
+      throw new TypeError('Invalid Together aiEscalations.perPlusPerPeriod response')
+    }
+    aiEscalations = {
+      ...parsed,
+      ...(rawEsc.perServicePerPeriod !== undefined
+        ? { perServicePerPeriod: rawEsc.perServicePerPeriod as number }
+        : {}),
+      ...(rawEsc.perPlusPerPeriod !== undefined
+        ? { perPlusPerPeriod: rawEsc.perPlusPerPeriod as number }
+        : {}),
+    }
+  }
   return {
     sources,
     aiUnits: parseTogetherAllowance(value.aiUnits),
     turnEgressBytes: parseTogetherAllowance(value.turnEgressBytes),
+    ...(aiEscalations ? { aiEscalations } : {}),
   }
 }
 
@@ -739,22 +898,45 @@ function parseTogetherBalance(value: unknown): XmclTogetherBalance {
   }
 }
 
+function parseTogetherOrderFulfillment(value: unknown): XmclTogetherOrderFulfillment | undefined {
+  if (value === undefined) return undefined
+  if (
+    !isRecord(value) ||
+    (value.status !== 'fulfilled' && value.status !== 'failed') ||
+    typeof value.fulfilledAt !== 'string' ||
+    (value.serviceId !== undefined && typeof value.serviceId !== 'string') ||
+    (value.errorCode !== undefined && typeof value.errorCode !== 'string')
+  ) {
+    throw new TypeError('Invalid Together order fulfillment response')
+  }
+  return {
+    status: value.status,
+    fulfilledAt: value.fulfilledAt,
+    ...(value.serviceId !== undefined ? { serviceId: value.serviceId } : {}),
+    ...(value.errorCode !== undefined ? { errorCode: value.errorCode } : {}),
+  }
+}
+
 function parseTogetherOrder(value: unknown): XmclTogetherOrder {
   if (
     !isRecord(value) ||
     typeof value.orderId !== 'string' ||
     !['pending', 'completed', 'failed'].includes(value.status) ||
     (value.approvalUrl !== undefined && typeof value.approvalUrl !== 'string') ||
+    (value.intent !== undefined && !isRecord(value.intent)) ||
     typeof value.createdAt !== 'string' ||
     typeof value.updatedAt !== 'string'
   ) {
     throw new TypeError('Invalid Together order response')
   }
+  const fulfillment = parseTogetherOrderFulfillment(value.fulfillment)
   return {
     orderId: value.orderId,
     cashAmount: parseTogetherMoney(value.cashAmount),
     approvalUrl: value.approvalUrl,
     status: value.status as XmclTogetherOrder['status'],
+    ...(value.intent !== undefined ? { intent: value.intent } : {}),
+    ...(fulfillment !== undefined ? { fulfillment } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   }

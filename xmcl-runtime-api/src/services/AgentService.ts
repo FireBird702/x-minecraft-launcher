@@ -202,18 +202,25 @@ export interface AgentArtifactGrepResult {
   matches: Array<{ line: number; text: string }>
 }
 
-export interface AgentDocumentMetadata {
+export interface AgentSkillMetadata {
   id: string
   description: string
 }
 
-export interface AgentDocument extends AgentDocumentMetadata {
+export interface AgentSkill extends AgentSkillMetadata {
   body: string
 }
 
-export interface AgentDocumentSearchResult extends AgentDocumentMetadata {
+export interface AgentSkillSearchResult extends AgentSkillMetadata {
   score: number
 }
+
+/** @deprecated Use AgentSkillMetadata */
+export type AgentDocumentMetadata = AgentSkillMetadata
+/** @deprecated Use AgentSkill */
+export type AgentDocument = AgentSkill
+/** @deprecated Use AgentSkillSearchResult */
+export type AgentDocumentSearchResult = AgentSkillSearchResult
 
 export interface AgentProviderSettings {
   endpoint: string
@@ -457,6 +464,8 @@ export interface AgentStartRunRequest {
   page?: string
   userId?: string
   upstreamProvider?: BuiltinAgentUpstreamProvider
+  /** Optional troubleshooting escalation ID shared across all turns, tool calls, subagents, and compactions in one issue. */
+  escalationId?: string
   readonly?: boolean
 }
 
@@ -592,9 +601,9 @@ export interface AgentService extends GenericEventEmitter<AgentServiceEvents> {
   listArtifacts(key: AgentConversationKey): Promise<AgentArtifactInfo[]>
   readArtifact(key: AgentConversationKey, input: { path: string; offset?: number; limit?: number }): Promise<AgentArtifactRead>
   grepArtifact(key: AgentConversationKey, input: { path: string; pattern: string; ignoreCase: boolean; offset?: number; limit?: number }): Promise<AgentArtifactGrepResult>
-  listDocuments(): Promise<AgentDocumentMetadata[]>
-  searchDocuments(input: { query: string; limit?: number }): Promise<AgentDocumentSearchResult[]>
-  readDocument(id: string): Promise<AgentDocument>
+  listSkills(): Promise<AgentSkillMetadata[]>
+  searchSkills(input: { query: string; limit?: number }): Promise<AgentSkillSearchResult[]>
+  readSkill(id: string): Promise<AgentSkill>
   importLegacyConversation(input: LegacyConversationImport): Promise<'imported' | 'exists'>
   reportRunTrace(trace: AgentRunTrace): Promise<void>
   runOneShotToolCall<TArgs extends Record<string, unknown> = Record<string, unknown>>(options: AgentOneShotToolCallOptions): Promise<TArgs>

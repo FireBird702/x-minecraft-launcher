@@ -32,7 +32,7 @@ import {
   toLlmMessage,
 } from './compaction'
 import { createMainAgentTools, type SubagentRunInput, type SubagentRunOutput } from './coreTools'
-import type { AgentDocumentStore } from './documents'
+import type { AgentSkillStore } from './skills'
 import type { AgentHistoryStore } from './history'
 import { resolveLlmClientConfig, type ExecuteOneShotToolCallDeps } from './llmClient'
 import { runAgentLoop } from './loop'
@@ -55,7 +55,7 @@ import { createAgentToolFailureGuard, stringifyAgentToolEventResult } from './to
 export interface AgentRunManagerDeps {
   history: AgentHistoryStore
   artifacts: AgentArtifactStore
-  documents: AgentDocumentStore
+  skills: AgentSkillStore
   rendererBridge: AgentRendererBridge
   passiveEvents: AgentPassiveEventBuffer
   resolveProvider: () => Promise<ResolvedAgentProvider>
@@ -176,14 +176,23 @@ export class AgentRunManager {
     try {
       emit({ type: 'state', state: 'running' })
 
-      const [conversation, documents, controlDeps, builtinOrigin] = await Promise.all([
+      const [conversation, skills, controlDeps, builtinOrigin] = await Promise.all([
         this.deps.history.load(key),
-        key.agentId === 'launcher' ? this.deps.documents.list().catch(() => []) : Promise.resolve([]),
+        key.agentId === 'launcher' ? this.deps.skills.list().catch(() => []) : Promise.resolve([]),
         this.deps.getControlDeps(),
         this.deps.getBuiltinOrigin?.() ?? Promise.resolve(undefined),
       ])
 
       controller.signal.throwIfAborted()
+
+      const storedContext = isRecord(conversation.context) ? conversation.context : {}
+      const activeEscalationId = (
+        typeof request.escalationId === 'string' && request.escalationId.trim()
+          ? request.escalationId.trim()
+          : typeof storedContext.escalationId === 'string' && storedContext.escalationId.trim()
+            ? storedContext.escalationId.trim()
+            : undefined
+      )
 
       // Per-run confirmation wrapper: allow_all auto-approves non-high-risk actions only
       const confirm = async (payload: AgentUiConfirmPayload): Promise<AgentUiConfirmDecision> => {
@@ -274,7 +283,7 @@ export class AgentRunManager {
           key,
           instancePath: childInst ? String(childInst.id) : childInstancePath,
           controlDeps,
-          documents: this.deps.documents,
+          skills: this.deps.skills,
           artifacts: this.deps.artifacts,
           rendererBridge: this.deps.rendererBridge,
           confirm,
@@ -294,7 +303,7 @@ export class AgentRunManager {
             locale: request.locale,
             tools: childTools.map(t => ({ name: t.name, readonly: t.executionMode === 'parallel' })),
             readonly: request.readonly === true,
-            documents,
+            skills,
             sessionContext: childSessionContext,
           }),
           `## Subagent Assignment\n${roleFocus[subInput.role ?? 'general']}\nDo not ask the user follow-up questions unless blocked; return a concise summary of exact IDs, file paths, renders, and outcomes.`,
@@ -305,7 +314,8 @@ export class AgentRunManager {
           agentType: 'launcher',
           locale: request.locale,
           ...(request.upstreamProvider ? { provider: request.upstreamProvider } : {}),
-          ...(documents.length > 0 ? { documents } : {}),
+          ...(activeEscalationId ? { escalationId: activeEscalationId } : {}),
+          ...(skills.length > 0 ? { documents: skills } : {}),
           sessionContext: childSessionContext,
         }
         const childConfig = await resolveLlmClientConfig(llmDeps, childBuiltInContext as unknown as Record<string, unknown>)
@@ -372,7 +382,7 @@ export class AgentRunManager {
         key,
         instancePath: activeInstancePath,
         controlDeps,
-        documents: this.deps.documents,
+        skills: this.deps.skills,
         artifacts: this.deps.artifacts,
         rendererBridge: this.deps.rendererBridge,
         confirm,
@@ -386,7 +396,7 @@ export class AgentRunManager {
         locale: request.locale,
         tools: tools.map(t => ({ name: t.name, readonly: t.executionMode === 'parallel' })),
         readonly: request.readonly === true,
-        documents,
+        skills,
         sessionContext,
       })
 
@@ -395,7 +405,8 @@ export class AgentRunManager {
         agentType: key.agentId,
         locale: request.locale,
         ...(request.upstreamProvider ? { provider: request.upstreamProvider } : {}),
-        ...(documents.length > 0 ? { documents } : {}),
+        ...(activeEscalationId ? { escalationId: activeEscalationId } : {}),
+        ...(skills.length > 0 ? { documents: skills } : {}),
         sessionContext,
       }
 
@@ -404,7 +415,6 @@ export class AgentRunManager {
       modelId = clientConfig.model.id
 
       // Drain passive events & passive context changes
-      const storedContext = isRecord(conversation.context) ? conversation.context : {}
       const prevPassive = isRecord(storedContext.passiveContext)
         ? (storedContext.passiveContext as AgentPassiveContext)
         : undefined
@@ -440,6 +450,7 @@ export class AgentRunManager {
           promptVersion: 1,
           agentType: 'compaction',
           locale: request.locale,
+          ...(activeEscalationId ? { escalationId: activeEscalationId } : {}),
         })
         const summaryMsg = await streamFn(
           compactionConfig.model,
@@ -467,6 +478,7 @@ export class AgentRunManager {
         ...storedContext,
         systemPrompt,
         passiveContext: currentPassive,
+        ...(activeEscalationId ? { escalationId: activeEscalationId } : {}),
       })
 
       const priorLlmMessages: LlmMessage[] = historyMessages
